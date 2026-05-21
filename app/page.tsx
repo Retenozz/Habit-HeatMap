@@ -1,65 +1,450 @@
-import Image from "next/image";
+"use client";
+type Habit = {
+  id: string;
+  name: string;
+  color: string;
+};
 
-export default function Home() {
+import { useEffect, useState } from "react";
+import HabitCard from "@/components/ui/dashboard/habit-card";
+import StatsCard from "@/components/ui/dashboard/stats-card";
+import { toast } from "sonner";
+import AuthButton from "@/components/ui/dashboard/auth-button";
+import { supabase } from "@/lib/supabase";
+import Link from "next/link";
+
+export default function HomePage() {
+  const [habits, setHabits] =
+  useState<Habit[]>([]);
+  const [completed, setCompleted] =
+    useState<Record<string, number>>({});
+
+  const [newHabit, setNewHabit] =
+    useState("");
+  
+  const [user, setUser] = useState<any>(null);
+
+  // LOAD DATA
+  useEffect(() => {
+  if (!user) return;
+
+  const loadHabits = async () => {
+    const { data, error } =
+      await supabase
+        .from("habits")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("created_at", {
+          ascending: true,
+        });
+
+    if (!error && data) {
+      setHabits(data);
+    }
+  };
+
+  loadHabits();
+}, [user]);
+
+const loadEntries = async () => {
+  const { data, error } =
+    await supabase
+      .from("habit_entries")
+      .select(`
+        completed_date,
+        habit_id,
+        habits (
+          name
+        )
+      `);
+
+  if (error || !data) return;
+
+  const mapped: Record<
+    string,
+    number
+  > = {};
+
+  data.forEach((entry: any) => {
+    const key = `${entry.habits.name}-${entry.completed_date}`;
+
+    mapped[key] = 1;
+  });
+
+  setCompleted(mapped);
+};
+
+loadEntries();
+
+
+
+  useEffect(() => {
+  supabase.auth.getUser().then(({ data }) => {
+    setUser(data.user);
+  });
+
+  const {
+    data: { subscription },
+  } = supabase.auth.onAuthStateChange(
+    (_, session) => {
+      setUser(session?.user ?? null);
+    }
+  );
+
+  return () => subscription.unsubscribe();
+}, []);
+
+  // TOGGLE DAY
+ const toggleDay = async (
+  habitName: string,
+  day: string
+) => {
+  const targetHabit = habits.find(
+    (habit) =>
+      habit.name === habitName
+  );
+
+  if (!targetHabit) return;
+
+  const key = `${habitName}-${day}`;
+
+  const exists = completed[key];
+
+  // OPTIMISTIC UI
+  setCompleted((prev) => {
+    const updated = { ...prev };
+
+    if (exists) {
+      delete updated[key];
+    } else {
+      updated[key] = 1;
+    }
+
+    return updated;
+  });
+
+  // DELETE
+  if (exists) {
+    const { error } = await supabase
+      .from("habit_entries")
+      .delete()
+      .eq("habit_id", targetHabit.id)
+      .eq("completed_date", day);
+
+    if (error) {
+      // rollback
+      setCompleted((prev) => ({
+        ...prev,
+        [key]: 1,
+      }));
+
+      toast.error(error.message);
+    }
+
+    return;
+  }
+
+  // INSERT
+  const { error } = await supabase
+    .from("habit_entries")
+    .insert({
+      habit_id: targetHabit.id,
+      completed_date: day,
+    });
+
+  if (error) {
+    // rollback
+    setCompleted((prev) => {
+      const updated = { ...prev };
+
+      delete updated[key];
+
+      return updated;
+    });
+
+    toast.error(error.message);
+  }
+};
+
+  // ADD HABIT
+const addHabit = async () => {
+  if (!newHabit.trim()) return;
+
+  if (!user) {
+    toast.error("Please login first");
+    return;
+  }
+
+  const { data, error } =
+    await supabase
+      .from("habits")
+      .insert({
+        user_id: user.id,
+        name: newHabit,
+      })
+      .select()
+      .single();
+
+  if (error) {
+    toast.error(error.message);
+    return;
+  }
+
+  setHabits((prev) => [...prev, data]);
+
+  toast.success("Habit added");
+
+  setNewHabit("");
+};
+
+  // DELETE HABIT
+  const deleteHabit = async (
+    habitToDelete: string
+  ) => {
+  await supabase
+  .from("habits")
+  .delete()
+  .eq("id", habitToDelete);
+
+setHabits((prev) =>
+  prev.filter(
+    (habit) =>
+      habit.id !== habitToDelete
+  )
+);
+  
+   
+
+    setCompleted((prev) => {
+      const updated = { ...prev };
+
+      Object.keys(updated).forEach((key) => {
+        if (
+          key.startsWith(habitToDelete)
+        ) {
+          delete updated[key];
+        }
+      });
+      
+
+      return updated;
+    });
+    toast.error("Habit deleted");
+  }; 
+
+  const editHabit = async (
+  oldHabit: string,
+  newHabitName: string
+) => {
+  if (!newHabitName.trim()) return;
+
+  const targetHabit = habits.find(
+    (habit) => habit.name === oldHabit
+  );
+
+  if (!targetHabit) return;
+
+  const { error } = await supabase
+    .from("habits")
+    .update({
+      name: newHabitName,
+    })
+    .eq("id", targetHabit.id);
+
+  if (error) {
+    toast.error(error.message);
+    return;
+  }
+
+  setHabits((prev) =>
+    prev.map((habit) =>
+      habit.id === targetHabit.id
+        ? {
+            ...habit,
+            name: newHabitName,
+          }
+        : habit
+    )
+  );
+
+  setCompleted((prev) => {
+    const updated: Record<
+      string,
+      number
+    > = {};
+
+    Object.entries(prev).forEach(
+      ([key, value]) => {
+        if (
+          key.startsWith(oldHabit)
+        ) {
+          const newKey =
+            key.replace(
+              oldHabit,
+              newHabitName
+            );
+
+          updated[newKey] = value;
+        } else {
+          updated[key] = value;
+        }
+      }
+    );
+
+    return updated;
+  });
+
+  toast.success("Habit updated");
+};
+
+  const totalCheckIns =
+  Object.values(completed).reduce(
+    (sum, value) => sum + value,
+    0
+  );
+
+const completedDays =
+  Object.keys(completed).length;
+
+const completionRate =
+  habits.length === 0
+    ? 0
+    : Math.round(
+        (completedDays /
+          (habits.length * 35)) *
+          100
+      );
+
+const consistencyScore =
+  Math.min(
+    100,
+    totalCheckIns * 2
+  );
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+    <main className="min-h-screen bg-gradient-to-b from-black to-zinc-950 text-white px-4 py-6 md:p-8">
+      <div className="max-w-7xl mx-auto">
+        <div className="mb-12">
+  <div className="flex flex-col gap-8 lg:flex-row lg:items-end lg:justify-between">
+
+    {/* LEFT */}
+    <div>
+      <h1 className="text-5xl md:text-6xl font-bold tracking-tight">
+        Habit Heatmap
+      </h1>
+
+      <p className="mt-3 text-zinc-400 text-lg">
+        Stay consistent every day.
+      </p>
     </div>
+
+    {/* RIGHT */}
+    <div className="flex flex-col gap-4 w-full lg:w-auto">
+
+      {/* AUTH */}
+      <div className="flex items-center justify-end gap-3">
+        {!user ? (
+          <AuthButton />
+        ) : (
+          <>
+            <div className="text-sm text-zinc-500">
+              {user.email}
+            </div>
+
+            <button
+              onClick={() =>
+                supabase.auth.signOut()
+              }
+              className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2 text-sm hover:bg-zinc-800 transition"
+            >
+              Logout <Link
+  href="/analytics"
+  className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2 text-sm hover:bg-zinc-800 transition"
+>
+  Analytics
+</Link>
+            </button>
+            
+          </>
+        )}
+      </div>
+
+      {/* ADD HABIT */}
+      <div className="flex gap-3">
+        <input
+          value={newHabit}
+          onChange={(e) =>
+            setNewHabit(e.target.value)
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              addHabit();
+            }
+          }}
+          placeholder="New habit..."
+          className="flex-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-5 py-3 text-sm outline-none focus:border-zinc-600"
+        />
+
+        <button
+          onClick={addHabit}
+          className="rounded-2xl bg-white text-black px-5 py-3 text-sm font-medium hover:bg-zinc-200 transition whitespace-nowrap"
+        >
+          + Add Habit
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+        
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+  <StatsCard
+    label="Total Check-ins"
+    value={String(totalCheckIns)}
+  />
+
+  <StatsCard
+    label="Completion Rate"
+    value={`${completionRate}%`}
+  />
+
+  <StatsCard
+    label="Consistency Score"
+    value={`${consistencyScore}`}
+  />
+
+  <StatsCard
+    label="Habits"
+    value={String(habits.length)}
+  />
+</div>
+     <div className="space-y-6">
+  {habits.length === 0 ? (
+    <div className="rounded-2xl border border-dashed border-zinc-800 p-12 text-center">
+      <h2 className="text-2xl font-semibold mb-2">
+        No habits yet
+      </h2>
+
+      <p className="text-zinc-500">
+        Add your first habit to begin tracking.
+      </p>
+    </div>
+  ) : (
+    habits.map((habit) => (
+      <HabitCard
+       key={habit.id}
+      habit={habit.name}
+        completed={completed}
+        toggleDay={toggleDay}
+        deleteHabit={() =>
+  deleteHabit(habit.id)
+}
+        editHabit={editHabit}
+      />
+    ))
+  )}
+</div>
+
+      </div>
+    </main>
   );
 }

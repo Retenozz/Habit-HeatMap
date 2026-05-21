@@ -1,7 +1,13 @@
-import type { NextConfig } from "next";
+import withPWA from "next-pwa";
 
-const nextConfig: NextConfig = {
-  /* config options here */
+const isDev =
+  process.env.NODE_ENV === "development";
+
+const nextConfig = {
+  turbopack: {},
 };
 
-export default nextConfig;
+export default withPWA({
+  dest: "public",
+  disable: isDev,
+})(nextConfig);
