@@ -51,12 +51,13 @@ const loadEntries = async () => {
     await supabase
       .from("habit_entries")
       .select(`
-        completed_date,
-        habit_id,
-        habits (
-          name
-        )
-      `);
+  completed_date,
+  habit_id,
+  intensity,
+  habits (
+    name
+  )
+`);
 
   if (error || !data) return;
 
@@ -68,7 +69,8 @@ const loadEntries = async () => {
   data.forEach((entry: any) => {
     const key = `${entry.habits.name}-${entry.completed_date}`;
 
-    mapped[key] = 1;
+    mapped[key] =
+  entry.intensity || 1;
   });
 
   setCompleted(mapped);
@@ -108,60 +110,60 @@ loadEntries();
 
   const key = `${habitName}-${day}`;
 
-  const exists = completed[key];
+  // current intensity
+  const current =
+    completed[key] || 0;
 
-  // OPTIMISTIC UI
+  // 0 -> 1 -> 2 -> 3 -> 4 -> 0
+  const next =
+    current >= 4 ? 0 : current + 1;
+
+  // UI UPDATE FIRST
   setCompleted((prev) => {
     const updated = { ...prev };
 
-    if (exists) {
+    if (next === 0) {
       delete updated[key];
     } else {
-      updated[key] = 1;
+      updated[key] = next;
     }
 
     return updated;
   });
 
   // DELETE
-  if (exists) {
-    const { error } = await supabase
-      .from("habit_entries")
-      .delete()
-      .eq("habit_id", targetHabit.id)
-      .eq("completed_date", day);
+  if (next === 0) {
+    const { error } =
+      await supabase
+        .from("habit_entries")
+        .delete()
+        .eq(
+          "habit_id",
+          targetHabit.id
+        )
+        .eq(
+          "completed_date",
+          day
+        );
 
     if (error) {
-      // rollback
-      setCompleted((prev) => ({
-        ...prev,
-        [key]: 1,
-      }));
-
       toast.error(error.message);
     }
 
     return;
   }
 
-  // INSERT
-  const { error } = await supabase
-    .from("habit_entries")
-    .insert({
-      habit_id: targetHabit.id,
-      completed_date: day,
-    });
+  // UPSERT
+  const { error } =
+    await supabase
+      .from("habit_entries")
+      .upsert({
+        habit_id: targetHabit.id,
+        completed_date: day,
+        intensity: next,
+      });
 
   if (error) {
-    // rollback
-    setCompleted((prev) => {
-      const updated = { ...prev };
-
-      delete updated[key];
-
-      return updated;
-    });
-
     toast.error(error.message);
   }
 };
